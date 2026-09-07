@@ -551,3 +551,27 @@
         output-2 (last (impl/get-output-stream circuit))]
     (is (match? {[:obj :not-accessible] true} output))
     (is (match? {[:obj :accessible] true, [:obj :not-accessible] false} output-2))))
+
+(deftest test-or-join-partially-bound-branches
+  ;; Neither branch binds every or-join var, ?a and ?g are only bound outside.
+  ;; A branch that leaves one of them free must not constrain it, so [3 2 "p-g"]
+  ;; is expected even though nothing links action 3 to "p-g".
+  (let [q '[:find ?a ?g ?n
+            :where
+            [?a :action/id ?aid]
+            [?g :group/id ?gid]
+            (or-join [?a ?g ?n]
+                     [?g :group/param ?n]
+                     [?a :action/param ?n])]
+        circuit (impl/reify-circuit (c/build-circuit q))
+        circuit (impl/step circuit
+                           [[1 :action/id "a1" 123 true]
+                            [2 :group/id "g1" 123 true]
+                            [3 :action/id "a2" 123 true]
+                            [1 :action/param "p-a" 123 true]
+                            [2 :group/param "p-g" 123 true]])
+        output (last (impl/get-output-stream circuit))]
+    (is (match? {[1 2 "p-a"] true
+                 [1 2 "p-g"] true
+                 [3 2 "p-g"] true}
+                output))))

@@ -4,7 +4,6 @@
    [caudex.dbsp :as dbsp]
    [clojure.string :as str]
    [clojure.walk :as walk]
-   [caudex.graph :as g]
    [datascript.built-ins :as d.fns]
    [clojure.core.protocols :refer [datafy Datafiable]]
    ;; #?(:clj [com.phronemophobic.clj-graphviz :refer [render-graph]])
@@ -195,7 +194,8 @@
 (defn topsort
   [circuit & {:keys [start visited visited-check-fn]
               :or {start (get-root-node circuit) visited #{}}}]
-  (let [queue (into [start]
+  (let [num-nodes (-> circuit graph/nodes count)
+        queue (into [start]
                     (if (seq visited)
                       visited
                       (filterv #(and
@@ -220,7 +220,11 @@
           (recur queue
                  (conj order cur)
                  visited)
-          (conj order cur))))))
+          (let [ret (conj order cur)]
+           (when (not= (count ret) num-nodes)
+             (throw #?(:cljs (js/Error. "Topsort failed")
+                       :clj (Exception. "Topsort failed"))))
+           ret))))))
 
 
 (defn stratified-topsort
@@ -349,25 +353,31 @@
 (defn topsort-query-graph [query-graph]
   (let [dep-graph (reduce
                    (fn [gr {:keys [src dest] :as edge}]
-                     (let [{:keys [label required?]} (g/attrs query-graph edge)]
+                     (let [{:keys [label required?]} (graph/attrs query-graph edge)
+                           cyclic-fn-clause? (and
+                                              (= :fn
+                                                 (graph/attr query-graph src :type))
+                                              (graph/find-edge query-graph dest src))]
                        (if (and (is-non-datom-clause? query-graph dest)
                                 (= :arg (first label))
                                 (not (true? required?))
                                 ;; no datom clause or fn binding
                                 ;; exists for dependency
-                                (#{:or-join :rule} (g/attr query-graph dest :type))
+                                (#{:or-join :rule} (graph/attr query-graph dest :type))
                                 (not
                                  (some
                                   #(when
                                     (and (= (:src %) src)
                                          (= :pattern
-                                            (g/attr query-graph % :clause-type)))
+                                            (graph/attr query-graph % :clause-type)))
                                      true)
-                                  (g/edges query-graph))))
-                         (g/add-directed-edges gr [dest src])
-                         (g/add-directed-edges gr [src dest]))))
-                   (g/new-graph)
-                   (g/edges query-graph))
+                                  (graph/edges query-graph))))
+                         (graph/add-directed-edges gr [dest src])
+                         (if cyclic-fn-clause?
+                           gr
+                           (graph/add-directed-edges gr [src dest])))))
+                   (graph/new-graph)
+                   (graph/edges query-graph))
         nodes (topsort dep-graph)]
     (when (not (seq nodes))
       #?(:clj (throw (Exception. "Empty query graph"))
@@ -432,7 +442,7 @@
       parents))
 
 (comment
-  (prn-graph user/c)
+  (prn-graph user/g)
   (prn-graph
    (caudex.utils/edn->circuit
     (clojure.edn/read-string

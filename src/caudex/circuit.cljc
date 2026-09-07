@@ -221,7 +221,7 @@
                                  (-> (reduce disj frontier static-ops)
                                      (conj op))])
                               [circuit frontier])]
-     (loop [circuit circuit frontier frontier]
+     (loop [circuit circuit frontier frontier consolidated #{}]
        (if-let [overlapping-pair (some (fn [op1]
                                          (some (fn [op2]
                                                  (when (and (not= op1 op2)
@@ -237,8 +237,8 @@
                updated-frontier (-> frontier
                                     (disj op1 op2)
                                     (conj joined-op))]
-           (recur updated-circuit updated-frontier))
-         [circuit (into #{} frontier)]))))
+           (recur updated-circuit updated-frontier (conj consolidated op1 op2)))
+         [circuit (into #{} frontier) consolidated]))))
 
 (defn- merge-sub-circuit [circuit sub-circuit]
   (let [root (utils/get-root-node circuit)
@@ -397,15 +397,6 @@
                                                     (graph/attr query-graph node :fn-sym)))
                                            indices)
                     circuit (add-op-inputs circuit op last-op)]
-                #_(reduce
-                   (fn [[circuit frontier] fr-op]
-                     (let [[c new-op] (join-ops circuit fr-op op)]
-                       [c
-                        (-> frontier
-                            (disj fr-op)
-                            (conj new-op))]))
-                   [circuit frontier]
-                   frontier)
                 [circuit (conj (set frontier) op)]))]
     (consolidate-frontier circuit frontier)))
 
@@ -417,43 +408,90 @@
                                  [value])]
     [(add-op-inputs circuit f-op (get-root circuit)) f-op]))
 
+(defn- mk-input-ops
+  [circuit frontier inputs input-op-map]
+  (reduce
+   (fn [[c m] [in _ required?]]
+     (let [[c source idx const-op?]
+           (if (not (symbol? in))
+             (into (add-const-input-op c in)
+                   [(dbsp/->ValIndex 0) true])
+             (into [c]
+                   (some
+                    #(when-let [idx (find-val-idx % in)]
+                       [% idx false])
+                    frontier)))
+           _ (when (and (nil? idx) (not (contains? input-op-map in)) required?)
+               #?(:cljs (throw (js/Error (str "Could not find input " in)))
+                  :clj (throw (Exception. (str "Could not find input " in)))))]
+       (cond
+         (some? idx) (let [op (cond-> (dbsp/->FilterOperator
+                                       (gensym "input-")
+                                       (-> source dbsp/-get-output-type dbsp/-to-vector)
+                                       nil
+                                       [idx])
+                                const-op? (with-meta {:static-op true}))
+                           m (assoc m in op)]
+                       [(add-op-inputs c op source)
+                        (if (some? source)
+                          (assoc-in m [:sources in] source)
+                          m)])
+         (contains? input-op-map in)
+         [c
+          (-> m
+              (assoc in (get input-op-map in))
+              (assoc-in [:sources in] (get-in input-op-map [:sources in])))]
+         :else [c m])))
+   [circuit {}]
+   inputs))
 
- (defn- mk-input-ops
-  ([circuit sources inputs input-op-map]
-   (reduce
-    (fn [[c m] [in _ required?]]
-      (let [[c source idx const-op?]
-            (if (not (symbol? in))
-              (into (add-const-input-op c in)
-                    [(dbsp/->ValIndex 0) true])
-              (into [c]
-                    (some
-                     #(when-let [idx (find-val-idx % in)]
-                        [% idx false])
-                     sources)))
-            _ (when (and (nil? idx) (not (contains? input-op-map in)) required?)
-                #?(:cljs (throw (js/Error (str "Could not find input " in)))
-                   :clj (throw (Exception. (str "Could not find input " in)))))]
-        (cond
-          (some? idx) (let [op (cond-> (dbsp/->FilterOperator
-                                        (gensym "input-")
-                                        (-> source dbsp/-get-output-type dbsp/-to-vector)
-                                        nil
-                                        [idx])
-                                 const-op? (with-meta {:static-op true}))
-                            m (assoc m in op)]
-                        [(add-op-inputs c op source)
-                         (if (some? source)
-                           (assoc-in m [:sources in] source)
-                           m)])
-          (contains? input-op-map in)
-          [c
-           (-> m
-               (assoc in (get input-op-map in))
-               (assoc-in [:sources in] (get-in input-op-map [:sources in])))]
-          :else [c m])))
-    [circuit {}]
-    inputs)))
+#_(defn- mk-input-ops
+  [circuit frontier inputs input-op-map]
+  (let [[circuit frontier consolidated] (consolidate-frontier circuit (into frontier (-> input-op-map :sources vals)))
+        input-op-map (reduce
+                      (fn [res op]
+                        (if-let [k (some #(when (= (dbsp/-get-id (val %))
+                                                   (dbsp/-get-id op))
+                                            (key %))
+                                         (:sources res))]
+                          (-> res (assoc-in [:sources k] op))
+                          res))
+                      input-op-map
+                      consolidated)]
+    (reduce
+     (fn [[c m] [in _ required?]]
+       (let [[c source idx const-op?]
+             (if (not (symbol? in))
+               (into (add-const-input-op c in)
+                     [(dbsp/->ValIndex 0) true])
+               (into [c]
+                     (some
+                      #(when-let [idx (find-val-idx % in)]
+                         [% idx false])
+                      frontier)))
+             _ (when (and (nil? idx) (not (contains? input-op-map in)) required?)
+                 #?(:cljs (throw (js/Error (str "Could not find input " in)))
+                    :clj (throw (Exception. (str "Could not find input " in)))))]
+         (cond
+           (some? idx) (let [op (cond-> (dbsp/->FilterOperator
+                                         (gensym "input-")
+                                         (-> source dbsp/-get-output-type dbsp/-to-vector)
+                                         nil
+                                         [idx])
+                                  const-op? (with-meta {:static-op true}))
+                             m (assoc m in op)]
+                         [(add-op-inputs c op source)
+                          (if (some? source)
+                            (assoc-in m [:sources in] source)
+                            m)])
+           (contains? input-op-map in)
+           [c
+            (-> m
+                (assoc in (get input-op-map in))
+                (assoc-in [:sources in] (get-in input-op-map [:sources in])))]
+           :else [c m])))
+     [circuit {}]
+     inputs)))
 
 
  (defn- handle-not-join [circuit frontier args rules input-op-map not-join-body]
@@ -483,16 +521,18 @@
                       #?(:cljs (throw (js/Error. "Not join could not find original source"))
                          :clj (throw (Exception. "Not join could not find original source"))))
                   frontier (reduce disj frontier used-ops)
-                  [sub-circuit anti-join-outputs] (reduce
-                                                   (fn [[sub-circuit anti-join-outputs] input-op]
-                                                     (let [[c a-op] (anti-join-ops sub-circuit input-op proj)]
-                                                       [c (conj anti-join-outputs a-op)]))
-                                                   [sub-circuit []]
-                                                   used-ops)
-                  [sub-circuit anti-join-output] (join-ops-seq sub-circuit anti-join-outputs)
+                  [sub-circuit source] (join-ops-seq sub-circuit used-ops)
+                  [sub-circuit anti-join-output] (anti-join-ops sub-circuit source proj)
+                  ;; [sub-circuit anti-join-outputs] (reduce
+                  ;;                                  (fn [[sub-circuit anti-join-outputs] input-op]
+                  ;;                                    (let [[c a-op] (anti-join-ops sub-circuit input-op proj)]
+                  ;;                                      [c (conj anti-join-outputs a-op)]))
+                  ;;                                  [sub-circuit []]
+                  ;;                                  used-ops)
+                  ;; [sub-circuit anti-join-output] (join-ops-seq sub-circuit anti-join-outputs)
                   sub-circuit-frontier (-> sub-circuit-frontier
                                            (disj op)
-                                           ;(into anti-join-outputs)
+                                        ;(into anti-join-outputs)
                                            (conj anti-join-output))]
               [sub-circuit sub-circuit-frontier frontier
                ;(into used-ops-seq used-ops)
@@ -535,38 +575,84 @@
     [circuit []]
     branches))
 
- (defn- handle-or-join* [circuit frontier args rules input-ops branches]
-   (let [[circuit or-frontiers] (merge-or-branches circuit branches (mapv first args) rules input-ops)
-         [circuit or-outputs] (reduce
-                               (fn [[circuit or-outputs] or-frontier]
-                                 (let [used-ops (filterv #(some (fn [or-op]
-                                                                  (when (ops-overlap? % or-op)
-                                                                    %))
-                                                                or-frontier)
-                                                         (-> input-ops :sources vals))
-                                       [circuit or-output] (if (seq used-ops)
-                                                             (let [[circuit or-frontier] (consolidate-frontier circuit (into or-frontier used-ops))
-                                                                   _ (when (> (count or-frontier) 1)
-                                                                       #?(:cljs (throw (js/Error. "Or branch resulted in more than one op"))
-                                                                          :clj (throw (Exception. "Or branch resulted in more than one op"))))
-                                                                   proj-vars (->> or-frontier first dbsp/-get-output-type dbsp/-to-vector set (sort-by name))
-                                                                   [circuit output] (project-vars-from-op circuit (first or-frontier) proj-vars)]
-                                                               [circuit [output]])
-                                                             [circuit or-frontier])]
-                                   [circuit (into or-outputs or-output)]))
-                               [circuit []]
-                               or-frontiers)
-         output-groups (group-by dbsp/-get-output-type or-outputs)
-         _ (when (> (count output-groups) 1)
-             (throw #?(:cljs (js/Error. (str "Or join resulted in disjoint output types " (keys output-groups)))
-                       :clj (Exception. (str "Or join resulted in disjoint output types " (keys output-groups))))))
-         [circuit frontier] (reduce
-                             (fn [[circuit frontier] [_ ops]]
-                               (let [[circuit added-op] (add-ops-seq circuit ops)]
-                                 [circuit (conj frontier added-op)]))
-                             [circuit frontier]
-                             output-groups)]
-     (consolidate-frontier circuit frontier)))
+(defn- resolve-or-branch
+  [circuit or-frontier sources arg-set]
+  (if (empty? sources)
+    [circuit (vec or-frontier)]
+    (let [[circuit consolidated] (consolidate-frontier circuit (into or-frontier sources))
+          [circuit joined] (if (> (count consolidated) 1)
+                             (join-ops-seq circuit consolidated)
+                             [circuit (first consolidated)])
+          proj-vars (->> joined dbsp/-get-output-type dbsp/-to-vector set
+                         (filterv arg-set)
+                         (sort-by name))
+          [circuit output] (project-vars-from-op circuit joined proj-vars)]
+      [circuit [output]])))
+
+(defn- handle-or-join*
+  "Replaces the older implementation below, which only joined a branch with the
+  sources it already overlapped with. Branches that leave an outer var free then
+  produce differently shaped zsets and cannot be unioned."
+  [circuit frontier args rules input-ops branches]
+  (let [or-vars (mapv first args)
+        [circuit or-frontiers] (merge-or-branches circuit branches or-vars rules input-ops)
+        arg-set (into #{} (map #(get (:rename input-ops) % %)) or-vars)
+        sources (into #{} (-> input-ops :sources vals))
+        [circuit or-outputs] (reduce
+                              (fn [[circuit or-outputs] or-frontier]
+                                (let [[circuit or-output] (resolve-or-branch
+                                                           circuit or-frontier sources arg-set)]
+                                  [circuit (into or-outputs or-output)]))
+                              [circuit []]
+                              or-frontiers)
+        output-groups (group-by dbsp/-get-output-type or-outputs)
+        _ (when (> (count output-groups) 1)
+            (let [msg (str "Or join branches bind different vars " (keys output-groups)
+                           ", every branch must bind " (sort-by name arg-set))]
+              (throw #?(:cljs (js/Error. msg)
+                        :clj (Exception. msg)))))
+        [circuit frontier] (reduce
+                            (fn [[circuit frontier] [_ ops]]
+                              (let [[circuit added-op] (add-ops-seq circuit ops)]
+                                [circuit (conj frontier added-op)]))
+                            [circuit frontier]
+                            output-groups)]
+    (consolidate-frontier circuit frontier)))
+
+
+#_(defn- handle-or-join* [circuit frontier args rules input-ops branches]
+  (let [[circuit or-frontiers] (merge-or-branches circuit branches (mapv first args) rules input-ops)
+        [circuit or-outputs] (reduce
+                              (fn [[circuit or-outputs] or-frontier]
+                                (let [used-ops (filterv #(some (fn [or-op]
+                                                                 (when (ops-overlap? % or-op)
+                                                                   %))
+                                                               or-frontier)
+                                                        (-> input-ops :sources vals))
+                                      [circuit or-output] (if (seq used-ops)
+                                                            (let [[circuit or-frontier] (consolidate-frontier circuit (into or-frontier used-ops))
+                                                                  _ (when (> (count or-frontier) 1)
+                                                                      #?(:cljs (throw (js/Error. "Or branch resulted in more than one op"))
+                                                                         :clj (throw (Exception. "Or branch resulted in more than one op"))))                                                                  
+                                                                  proj-vars (->> or-frontier first dbsp/-get-output-type dbsp/-to-vector set (sort-by name))
+                                                                  [circuit output] (project-vars-from-op circuit (first or-frontier) proj-vars)]
+                                                              [circuit [output]])
+                                                            [circuit or-frontier])]
+                                  [circuit (into or-outputs or-output)]))
+                              [circuit []]
+                              or-frontiers)
+        output-groups (group-by dbsp/-get-output-type or-outputs)
+        _ (when (> (count output-groups) 1)
+            (throw #?(:cljs (js/Error. (str "Or join resulted in disjoint output types " (keys output-groups)))
+                      :clj (Exception. (str "Or join resulted in disjoint output types " (keys output-groups))))))
+        [circuit frontier] (reduce
+                                (fn [[circuit frontier] [_ ops]]
+                                  (let [[circuit added-op] (add-ops-seq circuit ops)]
+                                    [circuit (conj frontier added-op)]))
+                                [circuit frontier]
+                                output-groups)]
+    (consolidate-frontier circuit frontier)))
+
 
 (defn- handle-or-join [circuit frontier args rules input-op-map query-graph or-join-body]
   (let [[circuit input-ops] (mk-input-ops circuit frontier args input-op-map)
@@ -604,7 +690,6 @@
          [circuit input-ops]
          (mk-input-ops circuit frontier (mapv (fn [r [a idx r?]] (if (symbol? a) [a idx r?] [r idx r?])) rule-args args) input-op-map)]
      (handle-or-join* circuit frontier args rules input-ops branches)))
-
 
  (defn- process-non-pattern-clauses
   "Processes non datom clauses, all required inputs are joined into a single operator"
@@ -665,6 +750,7 @@
            new-filter (dbsp/->FilterOperator
                        (gensym "proj-")
                        (first (dbsp/-get-input-types node)) new-filters new-projections)]
+
        (-> circuit
            (graph/replace-node node new-filter)
            (graph/replace-node child new-filter)
@@ -734,6 +820,8 @@
                      (dbsp/-get-output-type last-op)
                      []
                      (mapv #(find-val-idx last-op %) proj-vars))
+         ;; _     (when (some #(when (nil? (:idx %)) true) (:projections projection))
+         ;;         (throw (Exception. "invalid projection")))
          c (add-op-inputs circuit projection last-op)
          c (merge-filters c)
          ;;[c] (project-vars-from-op circuit last-op proj-vars)
@@ -741,23 +829,135 @@
      c)))
 
 (comment
+  (def
+    g
+    (build-circuit
+     '[:find ?a-group ?a-m ?a-o ?a ?a-val ?seq ?p ?p-name ?p-type ?p-val-long ?p-val-string ?p-val-double ?p-parent
+       :in $ %
+       :where
+       [?s :ui.selected/slot ?slot]
+       [?r :ui.ring/slots ?slot]
+       [?r :ui.ring/seq ?seq]
+       [?seq :seq/action-groups ?a-group]
+       [?a-group :action-group/measure ?a-m]
+       [?a-group :action-group/offset ?a-o]
+       (measure-within-display-range ?a-m)
+       (or-join [?a-group ?a-m ?a-o ?seq ?a ?a-val ?p ?p-parent ?p-type ?p-name ?p-val-long ?p-val-string ?p-val-double]
+                (and
+                 [?a :action/seq ?seq]
+                 [?a :action/value ?a-val]
+                 [?a :action/measure ?a-m]
+                 [?a :action/offset ?a-o]
+                 (action-with-parent ?a ?seq ?p ?p-parent ?p-type ?p-name ?p-val-long ?p-val-string ?p-val-double ?a-group))
+                (and
+                 (not-join [?seq ?a-m ?a-o]
+                           [?ac :action/seq ?seq]
+                           [?ac :action/measure ?a-m]
+                           [?ac :action/offset ?a-o])
+                 [(ground ?a-group) ?a-group]
+                 [(ground ?seq) ?seq]
+                 [(ground ?a-m) ?a-m]
+                 [(ground ?a-o) ?a-o]
+                 [(ground -1) ?a]
+                 [(ground "") ?a-val]
+                 [(ground -1) ?p]
+                 [(ground :none) ?p-parent]
+                 [(ground :none) ?p-type]
+                 [(ground "") ?p-name]
+                 [(ground -1) ?p-val-long]
+                 [(ground "") ?p-val-string]
+                 [(ground -1) ?p-val-double]))]
+     '[[(param-val ?p ?p-type ?p-val-long ?p-val-string ?p-val-double)
+        [?p :param/type ?p-type]
+        (or-join [?p ?p-type ?p-val-long ?p-val-string ?p-val-double]
+                 (and
+                  [(= ?p-type :long)]
+                  [?p :param/long-val ?p-val-long]
+                  [(ground "") ?p-val-string]
+                  [(ground 0.0) ?p-val-double])
+                 (and
+                  [(= ?p-type :string)]
+                  [?p :param/string-val ?p-val-string]
+                  [(ground 0) ?p-val-long]
+                  [(ground 0.0) ?p-val-double])
+                 (and
+                  [(= ?p-type :double)]
+                  [?p :param/double-val ?p-val-double]
+                  [(ground 0) ?p-val-long]
+                  [(ground "") ?p-val-string]))]
+       [(action-with-parent ?a ?seq ?p ?p-parent ?p-type ?p-name ?p-val-long ?p-val-string ?p-val-double ?a-group)
+        (or-join [?seq ?a ?p ?p-parent ?p-type ?p-name ?p-val-long ?p-val-string ?p-val-double ?a-group]
+                 (and
+                  [?a :action/params ?p]
+                  [?p :param/name ?p-name]
+                  [(ground :action) ?p-parent]
+                  (param-val ?p ?p-type ?p-val-long ?p-val-string ?p-val-double))
+                 (and
+                  [?a-group :action-group/params ?p]
+                  [?p :param/name ?p-name]
+                  [(ground :action-group) ?p-parent]
+                  (not-join [?a ?p-name]
+                            [?some :param/name ?p-name]
+                            [?a :action/params ?some])
+                  (param-val ?p ?p-type ?p-val-long ?p-val-string ?p-val-double))
+                 (and
+                  [?seq :seq/params ?p]
+                  [?p :param/name ?p-name]
+                  [(ground :seq) ?p-parent]
+                  (not-join [?a ?a-group ?p-name]
+                            (or-join [?a ?a-group ?p-name]
+                                     (and
+                                      [?a-group :action-group/params ?some]
+                                      [?some :param/name ?p-name])
+                                     (and
+                                      [?a :action/params ?some]
+                                      [?some :param/name ?p-name])))
+                  (param-val ?p ?p-type ?p-val-long ?p-val-string ?p-val-double))
+                 (and
+                  (not-join [?a ?seq ?a-group]
+                            (or-join [?a ?seq ?a-group]
+                                     [?a-group :action-group/params ?p]
+                                     [?a :action/params ?p]
+                                     [?seq :seq/params ?p]))
+                  [(ground -1) ?p]
+                  [(ground "") ?p-name]
+                  [(ground :none) ?p-type]
+                  [(ground :none) ?p-parent]
+                  [(ground -1) ?p-val-long]
+                  [(ground "") ?p-val-string]
+                  [(ground 0.0) ?p-val-double]))]
+       [(measure-within-display-range ?m)
+        [?pl :db/ident :player]
+        [?pl :player/current-pos ?cur-pos]
+        [(first ?cur-pos) ?cur-measure]
+        [?pl :player/display-len ?display-len]
+        [(first ?display-len) ?display-m]
+        [(+ ?display-m ?cur-measure 1) ?limit-m]
+        [(>= ?m ?cur-measure)]
+        [(< ?m ?limit-m)]]
+       [(player-state ?p ?p-div ?p-len)
+        [?p :player/div ?p-div]
+        [?p :player/len ?p-len]]]))
 
-  (build-circuit '[:find ?name
-                   :in $ % ?cat-name
-                   :where
-                   [?p-cat :category/name ?cat-name]
-                   [?p :product/name ?name]
-                   [?p :product/categories ?cat]
-                   (sub-cat? ?cat ?p-cat)]
-                 '[[(sub-cat? ?c ?p)
-                    [(= ?c ?p)]]
-                   [(sub-cat? ?c ?p)
-                    [?c :category/parent ?pc]
-                    (sub-cat? ?pc ?p)]])
-  (build-circuit
-   '[:find ?a ?b
-     :in ?in ?in2
-     :where
-     [?a :attr ?in]
-     [?b :attr ?in2]]))
+  (let [circuit (caudex.impl.circuit/reify-circuit g)
+        circuit (caudex.impl.circuit/step
+                 circuit
+                 [[1 :ui.selected/slot 2 123 true]
+                  [3 :ui.ring/slots 2 123 true]
+                  [3 :ui.ring/seq 4 123 true]
+                  [4 :seq/action-groups 5 123 true]
+                  [5 :action-group/measure 0 123 true]
+                  [5 :action-group/offset 1 123 true]
+                  [6 :action/seq 4 123 true]
+                  [6 :action/value "A4" 123 true]
+                  [6 :action/measure 0 123 true]
+                  [6 :action/offset 1 123 true]
+                  [7 :db/ident :player 123 true]
+                  [7 :player/current-pos [0 0] 123 true]
+                  [7 :player/display-len [2 0] 123 true]
+                  [8 :action-group/measure 0 123 true]
+                  [8 :action-group/offset 0 123 true]
+                  [4 :seq/action-groups 8 123 true]])
+        output (last (caudex.impl.circuit/get-output-stream circuit))]
+    (clojure.pprint/pprint output)))
 
