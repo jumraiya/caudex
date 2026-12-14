@@ -575,3 +575,18 @@
                  [1 2 "p-g"] true
                  [3 2 "p-g"] true}
                 output))))
+
+(deftest test-aggregate
+  (let [q '[:find ?a (count ?b)
+            :where
+            [?a :attr ?b]]
+        circuit (impl/reify-circuit (c/build-circuit q))
+        circuit (impl/step circuit
+                           [[1 :attr "a" 123 true]
+                            [1 :attr "b" 123 true]
+                            [1 :attr "s" 123 true]
+                            [3 :attr "c" 123 true]])
+        output (last (impl/get-output-stream circuit))]
+    (is (match? {[1 3] true
+                 [3 1] true}
+                output))))

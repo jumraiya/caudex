@@ -39,9 +39,14 @@
 ;; Describes an value derived from an product type
 (defrecord ValIndex [idx])
 
+(defrecord AggregateValIndex [aggregate-type idx])
+
 
 (defn is-idx? [v]
   (= caudex.dbsp.ValIndex (type v)))
+
+(defn is-agg-idx? [v]
+  (= caudex.dbsp.AggregateValIndex (type v)))
 
 (defn is-op? [in]
   (satisfies? Operator in))
@@ -182,6 +187,14 @@
   (-get-input-types [_] [input-type])
   (-get-output-type [_] input-type))
 
+;; A mapping fn is used to generate the delta prior to integration
+(defrecord AggregateOperator [id input-type args]
+  Operator
+  (-get-id [_] id)
+  (-get-op-type [_] :aggregate)
+  (-get-input-types [_] [input-type])
+  (-get-output-type [_] input-type))
+
 ;; Represents a cartesian product of two zset types. May be conditional or unconditional
 (defrecord JoinOperator [id input-type-1 input-type-2 join-conds]
   Operator
@@ -240,6 +253,8 @@
   DelayFeedbackOperator
   (datafy [this] (datafy-op this))
   IntegrationOperator
+  (datafy [this] (datafy-op this))
+  AggregateOperator
   (datafy [this] (datafy-op this))
   JoinOperator
   (datafy [this]

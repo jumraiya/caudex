@@ -441,6 +441,63 @@
                         parents)))]
       parents))
 
+(defn aggregate-zset [arg-def]
+  (let [key-vars (filterv dbsp/is-idx? arg-def)
+        key-fn (fn [row] (mapv #(nth row (:idx %)) key-vars))
+        agg-vars (into []
+                       (comp
+                        (filter dbsp/is-agg-idx?)
+                        (map-indexed vector))
+                       arg-def)
+        gen-aggregate-row (fn [key cur-data]
+                            (reduce
+                             (fn [row [idx var]]
+                               (conj row
+                                     (case (str (:aggregate-type var))
+                                       "count" (count (get cur-data idx))
+                                       "count-distinct" (count (set (get cur-data idx))))))
+                             key
+                             agg-vars))
+        update-group-data (fn [ref zset-row]
+                            (vswap! ref
+                                    #(reduce
+                                      (fn [d [idx var]]
+                                        (let [data (get d idx)]
+                                          (assoc! d idx
+                                                  (conj (or data [])
+                                                        (nth zset-row (:idx var))))))
+                                      %
+                                      agg-vars)))]
+    (fn [rf]
+      (let [cur-key (volatile! nil)
+            cur-data (volatile! (transient {}))]
+        (fn
+          ([] (rf))
+          ([result]
+           (let [result (if (nil? @cur-key)
+                          result
+                          (let [final-row (gen-aggregate-row
+                                           @cur-key (persistent! @cur-data))]
+                            (vreset! cur-key nil)
+                            (vreset! cur-data (transient {}))
+                            (unreduced (rf result final-row))))]
+             (rf result)))
+          ([result zset-row]
+           (let [key (key-fn zset-row)]
+             (when (nil? @cur-key)
+               (vreset! cur-key key))
+             (if (and (some? @cur-key)
+                      (not= key @cur-key))
+               (let [row (gen-aggregate-row @cur-key (persistent! @cur-data))]
+                 (vreset! cur-key key)
+                 (vreset! cur-data (transient {}))
+                 (update-group-data cur-data zset-row)
+                 (rf result row))
+               (do
+                 (update-group-data cur-data zset-row)
+                 result)))))))))
+
+
 (comment
   (prn-graph user/g)
   (prn-graph

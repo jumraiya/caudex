@@ -217,8 +217,16 @@
                        (map-indexed vector)
                        (completing
                         (fn [p [idx el]]
-                          (if-let [s (:symbol el)]
-                            (conj p {:type :rel :idx idx :symbol s})
+                          (condp = (type el)
+                            datascript.parser.Variable
+                            (conj p {:type :rel
+                                     :idx idx
+                                     :symbol (:symbol el)})
+                            datascript.parser.Aggregate
+                            (conj p {:type :agg
+                                     :idx idx
+                                     :symbol (-> el :args first :symbol)
+                                     :fn (-> el :fn :symbol)})
                             p)))
                        []
                        (:elements (:qfind query)))

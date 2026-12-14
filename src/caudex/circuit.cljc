@@ -35,22 +35,23 @@
                (set (dbsp/-get-output-type op-1))
                (set (dbsp/-get-output-type op-2))))))
 
+
 ;; op that returns a constant value e.g. [(ground :const) ?c]
- (defn- static-op? [circuit op]
-   (or
-    (and
-     (if-let [degree (graph/in-degree circuit op)]
+(defn- static-op? [circuit op]
+  (or
+   (and
+    (if-let [degree (graph/in-degree circuit op)]
       (> degree 0)
       false)
-     (every?
-      #(static-op? circuit %)
-      (eduction
-       (map :src)
-       (graph/in-edges circuit op))))
-    (-> op meta :static-op true?)
-    (and
-     (= 1 (count (dbsp/-get-input-types op)))
-     (every? #(not (symbol? %)) (-> op dbsp/-get-input-types first dbsp/-to-vector)))))
+    (every?
+     #(static-op? circuit %)
+     (eduction
+      (map :src)
+      (graph/in-edges circuit op))))
+   (-> op meta :static-op true?)
+   (and
+    (= 1 (count (dbsp/-get-input-types op)))
+    (every? #(not (symbol? %)) (-> op dbsp/-get-input-types first dbsp/-to-vector)))))
 
 
 (defn- get-root [circuit]
@@ -445,53 +446,7 @@
    [circuit {}]
    inputs))
 
-#_(defn- mk-input-ops
-  [circuit frontier inputs input-op-map]
-  (let [[circuit frontier consolidated] (consolidate-frontier circuit (into frontier (-> input-op-map :sources vals)))
-        input-op-map (reduce
-                      (fn [res op]
-                        (if-let [k (some #(when (= (dbsp/-get-id (val %))
-                                                   (dbsp/-get-id op))
-                                            (key %))
-                                         (:sources res))]
-                          (-> res (assoc-in [:sources k] op))
-                          res))
-                      input-op-map
-                      consolidated)]
-    (reduce
-     (fn [[c m] [in _ required?]]
-       (let [[c source idx const-op?]
-             (if (not (symbol? in))
-               (into (add-const-input-op c in)
-                     [(dbsp/->ValIndex 0) true])
-               (into [c]
-                     (some
-                      #(when-let [idx (find-val-idx % in)]
-                         [% idx false])
-                      frontier)))
-             _ (when (and (nil? idx) (not (contains? input-op-map in)) required?)
-                 #?(:cljs (throw (js/Error (str "Could not find input " in)))
-                    :clj (throw (Exception. (str "Could not find input " in)))))]
-         (cond
-           (some? idx) (let [op (cond-> (dbsp/->FilterOperator
-                                         (gensym "input-")
-                                         (-> source dbsp/-get-output-type dbsp/-to-vector)
-                                         nil
-                                         [idx])
-                                  const-op? (with-meta {:static-op true}))
-                             m (assoc m in op)]
-                         [(add-op-inputs c op source)
-                          (if (some? source)
-                            (assoc-in m [:sources in] source)
-                            m)])
-           (contains? input-op-map in)
-           [c
-            (-> m
-                (assoc in (get input-op-map in))
-                (assoc-in [:sources in] (get-in input-op-map [:sources in])))]
-           :else [c m])))
-     [circuit {}]
-     inputs)))
+
 
 
  (defn- handle-not-join [circuit frontier args rules input-op-map not-join-body]
@@ -724,7 +679,9 @@
             [circuit frontier])))
       [circuit frontier])))
 
-(defn- merge-filters [circuit]
+(defn- merge-filters
+  "Merges filter ops that contain the same set of vars"
+  [circuit]
   (reduce
    (fn [circuit node]
      (let [child (->> node (graph/out-edges circuit) first :dest)
@@ -815,149 +772,56 @@
            (join-ops-seq circuit frontier)
            [circuit (first frontier)])
          proj-vars (into [] (comp (map :symbol) (filter some?)) projections)
-         projection (dbsp/->FilterOperator
-                     (gensym "proj-")
-                     (dbsp/-get-output-type last-op)
-                     []
-                     (mapv #(find-val-idx last-op %) proj-vars))
+         circuit (merge-filters circuit)
          ;; _     (when (some #(when (nil? (:idx %)) true) (:projections projection))
          ;;         (throw (Exception. "invalid projection")))
-         c (add-op-inputs circuit projection last-op)
-         c (merge-filters c)
+         circuit (if (some #(when (= :agg (:type %)) %) projections)
+                   (let [reordered-vars (-> []
+                                            (into
+                                             (comp
+                                              (filter #(not (= :agg (:type %))))
+                                              (map #(hash-map :var (:symbol %) :type :non-agg)))
+                                             projections)
+                                            (into
+                                             (comp
+                                              (filter #(= :agg (:type %)))
+                                              (map #(hash-map :var (:symbol %) :type :agg :agg-type (:fn %))))
+                                             projections))
+                         [circuit reordered-proj] (project-vars-from-op
+                                                   circuit last-op (mapv :var reordered-vars))
+                         int-op (dbsp/->IntegrationOperator
+                                 (gensym "integrate-")
+                                 (dbsp/-get-output-type reordered-proj))
+                         circuit (add-op-inputs circuit int-op reordered-proj)
+                         aggregate-op (dbsp/->AggregateOperator
+                                       (gensym "fn-")
+                                       (dbsp/-get-output-type int-op)
+                                       (mapv
+                                        (fn [{:keys [var type agg-type]}]
+                                          (let [idx (cond (= :non-agg type)
+                                                          (find-val-idx int-op var)
+                                                          (= :agg type)
+                                                          (dbsp/->AggregateValIndex agg-type (:idx (find-val-idx int-op var)))
+                                                          :else #?(:cljs (throw (js/Error (str "Could not find " var " in input op")))
+                                                                   :clj (throw (Exception. (str "Could not find " var " in input op")))))]
+                                            (if (nil? idx)
+                                              #?(:cljs (throw (js/Error (str "Could not find " var " in input op")))
+                                                 :clj (throw (Exception. (str "Could not find " var " in input op"))))
+                                              idx)))
+                                        reordered-vars))]
+                     (add-op-inputs circuit aggregate-op int-op))
+                   (let [projection (dbsp/->FilterOperator
+                                     (gensym "proj-")
+                                     (dbsp/-get-output-type last-op)
+                                     []
+                                     (mapv #(find-val-idx last-op %) proj-vars))]
+                     (add-op-inputs circuit projection last-op)))
          ;;[c] (project-vars-from-op circuit last-op proj-vars)
          ]
-     c)))
+     circuit)))
 
 (comment
-  (def
-    g
-    (build-circuit
-     '[:find ?a-group ?a-m ?a-o ?a ?a-val ?seq ?p ?p-name ?p-type ?p-val-long ?p-val-string ?p-val-double ?p-parent
-       :in $ %
-       :where
-       [?s :ui.selected/slot ?slot]
-       [?r :ui.ring/slots ?slot]
-       [?r :ui.ring/seq ?seq]
-       [?seq :seq/action-groups ?a-group]
-       [?a-group :action-group/measure ?a-m]
-       [?a-group :action-group/offset ?a-o]
-       (measure-within-display-range ?a-m)
-       (or-join [?a-group ?a-m ?a-o ?seq ?a ?a-val ?p ?p-parent ?p-type ?p-name ?p-val-long ?p-val-string ?p-val-double]
-                (and
-                 [?a :action/seq ?seq]
-                 [?a :action/value ?a-val]
-                 [?a :action/measure ?a-m]
-                 [?a :action/offset ?a-o]
-                 (action-with-parent ?a ?seq ?p ?p-parent ?p-type ?p-name ?p-val-long ?p-val-string ?p-val-double ?a-group))
-                (and
-                 (not-join [?seq ?a-m ?a-o]
-                           [?ac :action/seq ?seq]
-                           [?ac :action/measure ?a-m]
-                           [?ac :action/offset ?a-o])
-                 [(ground ?a-group) ?a-group]
-                 [(ground ?seq) ?seq]
-                 [(ground ?a-m) ?a-m]
-                 [(ground ?a-o) ?a-o]
-                 [(ground -1) ?a]
-                 [(ground "") ?a-val]
-                 [(ground -1) ?p]
-                 [(ground :none) ?p-parent]
-                 [(ground :none) ?p-type]
-                 [(ground "") ?p-name]
-                 [(ground -1) ?p-val-long]
-                 [(ground "") ?p-val-string]
-                 [(ground -1) ?p-val-double]))]
-     '[[(param-val ?p ?p-type ?p-val-long ?p-val-string ?p-val-double)
-        [?p :param/type ?p-type]
-        (or-join [?p ?p-type ?p-val-long ?p-val-string ?p-val-double]
-                 (and
-                  [(= ?p-type :long)]
-                  [?p :param/long-val ?p-val-long]
-                  [(ground "") ?p-val-string]
-                  [(ground 0.0) ?p-val-double])
-                 (and
-                  [(= ?p-type :string)]
-                  [?p :param/string-val ?p-val-string]
-                  [(ground 0) ?p-val-long]
-                  [(ground 0.0) ?p-val-double])
-                 (and
-                  [(= ?p-type :double)]
-                  [?p :param/double-val ?p-val-double]
-                  [(ground 0) ?p-val-long]
-                  [(ground "") ?p-val-string]))]
-       [(action-with-parent ?a ?seq ?p ?p-parent ?p-type ?p-name ?p-val-long ?p-val-string ?p-val-double ?a-group)
-        (or-join [?seq ?a ?p ?p-parent ?p-type ?p-name ?p-val-long ?p-val-string ?p-val-double ?a-group]
-                 (and
-                  [?a :action/params ?p]
-                  [?p :param/name ?p-name]
-                  [(ground :action) ?p-parent]
-                  (param-val ?p ?p-type ?p-val-long ?p-val-string ?p-val-double))
-                 (and
-                  [?a-group :action-group/params ?p]
-                  [?p :param/name ?p-name]
-                  [(ground :action-group) ?p-parent]
-                  (not-join [?a ?p-name]
-                            [?some :param/name ?p-name]
-                            [?a :action/params ?some])
-                  (param-val ?p ?p-type ?p-val-long ?p-val-string ?p-val-double))
-                 (and
-                  [?seq :seq/params ?p]
-                  [?p :param/name ?p-name]
-                  [(ground :seq) ?p-parent]
-                  (not-join [?a ?a-group ?p-name]
-                            (or-join [?a ?a-group ?p-name]
-                                     (and
-                                      [?a-group :action-group/params ?some]
-                                      [?some :param/name ?p-name])
-                                     (and
-                                      [?a :action/params ?some]
-                                      [?some :param/name ?p-name])))
-                  (param-val ?p ?p-type ?p-val-long ?p-val-string ?p-val-double))
-                 (and
-                  (not-join [?a ?seq ?a-group]
-                            (or-join [?a ?seq ?a-group]
-                                     [?a-group :action-group/params ?p]
-                                     [?a :action/params ?p]
-                                     [?seq :seq/params ?p]))
-                  [(ground -1) ?p]
-                  [(ground "") ?p-name]
-                  [(ground :none) ?p-type]
-                  [(ground :none) ?p-parent]
-                  [(ground -1) ?p-val-long]
-                  [(ground "") ?p-val-string]
-                  [(ground 0.0) ?p-val-double]))]
-       [(measure-within-display-range ?m)
-        [?pl :db/ident :player]
-        [?pl :player/current-pos ?cur-pos]
-        [(first ?cur-pos) ?cur-measure]
-        [?pl :player/display-len ?display-len]
-        [(first ?display-len) ?display-m]
-        [(+ ?display-m ?cur-measure 1) ?limit-m]
-        [(>= ?m ?cur-measure)]
-        [(< ?m ?limit-m)]]
-       [(player-state ?p ?p-div ?p-len)
-        [?p :player/div ?p-div]
-        [?p :player/len ?p-len]]]))
+  
 
-  (let [circuit (caudex.impl.circuit/reify-circuit g)
-        circuit (caudex.impl.circuit/step
-                 circuit
-                 [[1 :ui.selected/slot 2 123 true]
-                  [3 :ui.ring/slots 2 123 true]
-                  [3 :ui.ring/seq 4 123 true]
-                  [4 :seq/action-groups 5 123 true]
-                  [5 :action-group/measure 0 123 true]
-                  [5 :action-group/offset 1 123 true]
-                  [6 :action/seq 4 123 true]
-                  [6 :action/value "A4" 123 true]
-                  [6 :action/measure 0 123 true]
-                  [6 :action/offset 1 123 true]
-                  [7 :db/ident :player 123 true]
-                  [7 :player/current-pos [0 0] 123 true]
-                  [7 :player/display-len [2 0] 123 true]
-                  [8 :action-group/measure 0 123 true]
-                  [8 :action-group/offset 0 123 true]
-                  [4 :seq/action-groups 8 123 true]])
-        output (last (caudex.impl.circuit/get-output-stream circuit))]
-    (clojure.pprint/pprint output)))
+  )
 
