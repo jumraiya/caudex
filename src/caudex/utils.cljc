@@ -452,10 +452,13 @@
         gen-aggregate-row (fn [key cur-data]
                             (reduce
                              (fn [row [idx var]]
-                               (conj row
-                                     (case (str (:aggregate-type var))
-                                       "count" (count (get cur-data idx))
-                                       "count-distinct" (count (set (get cur-data idx))))))
+                               (let [data (get cur-data idx)]
+                                (conj row
+                                      (case (str (:aggregate-type var))
+                                        "count" (count data)
+                                        "count-distinct" (count (set data))
+                                        "max" (apply max data)
+                                        "min" (apply min data)))))
                              key
                              agg-vars))
         update-group-data (fn [ref zset-row]
