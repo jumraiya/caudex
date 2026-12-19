@@ -100,13 +100,21 @@
       edn)))
 
 (defn edn->circuit [edn]
-  (let [gr (graph/new-graph)]
+  (let [ops (into {}
+                  (keep (fn [[node _]]
+                          (when-let [id (:id node)]
+                            [id (edn->op node)])))
+                  (:nodes edn))
+        ->op (fn [node]
+               (or (get ops (:id node))
+                   (edn->op node)))
+        gr (graph/new-graph)]
     (reduce
      (fn [gr [src dest attrs]]
-       (graph/add-directed-edges gr [(edn->op src) (edn->op dest) attrs]))
+       (graph/add-directed-edges gr [(->op src) (->op dest) attrs]))
      (reduce
       (fn [gr [node attrs]]
-        (graph/add-nodes-with-attrs gr [(edn->op node) attrs]))
+        (graph/add-nodes-with-attrs gr [(->op node) attrs]))
       gr
       (:nodes edn))
      (:directed-edges edn))))
