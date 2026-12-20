@@ -510,6 +510,15 @@
 
 
 (comment
+  (doseq [edge (caudex.graph/edges user/cir)]
+    (println (str (:id (:src edge))
+                  "[" (:id (:src edge))
+                  " " (clojure.string/join " " (dbsp/-get-output-type (:src edge)))
+                  "] --> " (:id (:dest edge))
+                  "["
+                  (:id (:dest edge))
+                  " " (clojure.string/join " " (dbsp/-get-output-type (:dest edge)))
+                  "]")))
   (prn-graph user/g)
   (prn-graph
    (caudex.utils/edn->circuit

@@ -772,7 +772,6 @@
            (join-ops-seq circuit frontier)
            [circuit (first frontier)])
          proj-vars (into [] (comp (map :symbol) (filter some?)) projections)
-         circuit (merge-filters circuit)
          ;; _     (when (some #(when (nil? (:idx %)) true) (:projections projection))
          ;;         (throw (Exception. "invalid projection")))
          circuit (if (some #(when (= :agg (:type %)) %) projections)
@@ -818,7 +817,7 @@
                      (add-op-inputs circuit projection last-op)))
          ;;[c] (project-vars-from-op circuit last-op proj-vars)
          ]
-     circuit)))
+     (merge-filters circuit))))
 
 (comment
   
