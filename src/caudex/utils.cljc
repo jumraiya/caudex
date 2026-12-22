@@ -466,7 +466,8 @@
                                         "count" (count data)
                                         "count-distinct" (count (set data))
                                         "max" (apply max data)
-                                        "min" (apply min data)))))
+                                        "min" (apply min data)
+                                        "distinct" (set data)))))
                              key
                              agg-vars))
         update-group-data (fn [ref zset-row]
