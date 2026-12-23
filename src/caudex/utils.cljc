@@ -65,8 +65,11 @@
                      (graph/edges gr))}))
 
 (defn- edn->op [edn]
-  (let [resolve-arg #(if (and (vector? %) (= :idx (first %)))
-                       (dbsp/->ValIndex (second %))
+  (let [resolve-arg #(if (vector? %)
+                       (case (first %)
+                         :idx (dbsp/->ValIndex (second %))
+                         :agg-idx (dbsp/->AggregateValIndex (second %) (nth % 2))
+                         %)
                        %)
         resolve-fn #?(:clj #(if-let [f (get d.fns/query-fns %)]
                               (with-meta f {:fn-sym %})
@@ -96,7 +99,11 @@
         :delay (dbsp/->DelayOperator (:id edn) (-> edn :inputs first))
         :integrate (dbsp/->IntegrationOperator (:id edn) (-> edn :inputs first))
         :join (dbsp/->JoinOperator (:id edn) (-> edn :inputs first) (-> edn :inputs second) (mapv resolve-constraint (:join-conds edn)))
-        :add (dbsp/->AddOperator (:id edn) (-> edn :inputs first)))
+        :add (dbsp/->AddOperator (:id edn) (-> edn :inputs first))
+        :aggregate (dbsp/->AggregateOperator
+                    (:id edn)
+                    (-> edn :inputs first)
+                    (mapv resolve-arg (:args edn))))
       edn)))
 
 (defn edn->circuit [edn]

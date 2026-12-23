@@ -255,7 +255,9 @@
   IntegrationOperator
   (datafy [this] (datafy-op this))
   AggregateOperator
-  (datafy [this] (datafy-op this))
+  (datafy [this]
+    (assoc (datafy-op this)
+           :args (mapv datafy (:args this))))
   JoinOperator
   (datafy [this]
     (assoc (datafy-op this)
@@ -263,5 +265,7 @@
   AddOperator
   (datafy [this] (datafy-op this))
   ValIndex
-  (datafy [this] [:idx (:idx this)]))
+  (datafy [this] [:idx (:idx this)])
+  AggregateValIndex
+  (datafy [this] [:agg-idx (:aggregate-type this) (:idx this)]))
 
