@@ -85,6 +85,23 @@
                     [k v]))))
           (first zsets)))
 
+(defn- aggregate [op zsets]
+  (let [new-agg (into {}
+                      (comp
+                       (map key)
+                       (utils/aggregate-zset (:args op))
+                       (map #(vector % true)))
+                      (sort-by key (first zsets)))
+        prev-agg (into #{}
+                       (comp
+                        (map key)
+                        (utils/aggregate-zset (:args op)))
+                       (sort-by key (second zsets)))]
+    (into new-agg
+          (comp
+           (remove #(contains? new-agg %))
+           (map #(vector % false)))
+          prev-agg)))
 
 (defn- step-op [op streams print?]
   (let [zsets (mapv last streams)
@@ -108,12 +125,7 @@
                                     ;; If no indices were used, simply return the result
                                     [[res] true]))))
                          (first zsets))
-              :aggregate (into {}
-                               (comp
-                                (map key)
-                                (utils/aggregate-zset (:args op))
-                                (map #(vector % true)))
-                               (first zsets))
+              :aggregate (aggregate op zsets)
               :neg (update-vals (first zsets) not)
               :delay (or (-> streams first butlast last) {})
               :delay-feedback (first zsets)

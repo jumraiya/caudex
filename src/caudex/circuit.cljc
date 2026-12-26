@@ -807,8 +807,10 @@
                                               #?(:cljs (throw (js/Error (str "Could not find " var " in input op")))
                                                  :clj (throw (Exception. (str "Could not find " var " in input op"))))
                                               idx)))
-                                        reordered-vars))]
-                     (add-op-inputs circuit aggregate-op int-op))
+                                        reordered-vars))
+                         delay-op (dbsp/->DelayOperator (gensym "delay-") (dbsp/-get-output-type int-op))
+                         circuit (add-op-inputs circuit delay-op int-op)]
+                     (add-op-inputs circuit aggregate-op int-op delay-op))
                    (let [projection (dbsp/->FilterOperator
                                      (gensym "proj-")
                                      (dbsp/-get-output-type last-op)

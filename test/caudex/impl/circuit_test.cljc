@@ -586,7 +586,14 @@
                             [1 :attr "b" 123 true]
                             [1 :attr "s" 123 true]
                             [3 :attr "c" 123 true]])
-        output (last (impl/get-output-stream circuit))]
+        output (last (impl/get-output-stream circuit))
+        circuit (impl/step circuit
+                           [[3 :attr "d" 123 true]])
+        output-2 (last (impl/get-output-stream circuit))]
     (is (match? {[1 3] true
                  [3 1] true}
-                output))))
+                output))
+    (is (match? {[1 3] true
+                 [3 1] false
+                 [3 2] true}
+                output-2))))
